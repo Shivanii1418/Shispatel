@@ -1,0 +1,211 @@
+---
+title: "Lab 13"
+author: "Shivani Patel"
+format:
+  html:
+    toc: true
+    toc_float: true
+    embed-resources: true
+editor: visual
+execute: 
+  warning: false
+  message: false
+---
+
+<https://ood.unity.rc.umass.edu/rnode/cpu001.unity.rc.umass.edu/25363/p/f1f69723/>
+
+```{r}
+library(tidyverse)
+library(janitor)
+library(vegan)
+library(ggrepel)
+library(patchwork)
+
+# Load and clean
+df <- read_csv("NEON_soilMAGs_soilChem.csv") |> clean_names()
+
+# Use the existing phylum column instead of genus
+df <- df |> 
+  mutate(phylum = if_else(is.na(phylum) | phylum == "", 
+                          "Unclassified_phylum", phylum))
+
+# Summarize counts of MAGs per phylum at each site
+phylum_counts <- df %>%
+  count(site_id, phylum, name = "count")
+
+# Calculate relative abundance within each site
+phylum_rel <- phylum_counts %>%
+  group_by(site_id) %>%
+  mutate(rel_abund = count / sum(count)) %>%
+  ungroup()
+
+# Identify top 10 phyla across all sites
+top_phyla <- phylum_rel %>%
+  group_by(phylum) %>%
+  summarise(mean_rel = mean(rel_abund), .groups = "drop") %>%
+  arrange(desc(mean_rel)) %>%
+  slice_head(n = 10) %>%
+  pull(phylum)
+
+# Plot stacked bar chart of top phyla by site
+p_phylum <- phylum_rel %>%
+  filter(phylum %in% top_phyla) %>%
+  ggplot(aes(x = site_id, y = rel_abund, fill = phylum)) +
+  geom_col(position = "stack") +
+  labs(title = "Top 10 phyla composition by site",
+       x = "Site", y = "Relative abundance") +
+  theme_bw()
+
+# Build site x phylum matrix for diversity analysis
+phylum_matrix <- phylum_counts %>%
+  pivot_wider(names_from = phylum, values_from = count, values_fill = 0)
+
+X <- phylum_matrix %>% select(-site_id) %>% as.matrix()
+rownames(X) <- phylum_matrix$site_id
+
+# Diversity metrics
+alpha_div <- tibble(
+  site_id = rownames(X),
+  richness = rowSums(X > 0),
+  shannon = diversity(X, index = "shannon"),
+  simpson = diversity(X, index = "simpson")
+)
+
+p_alpha <- alpha_div %>%
+  pivot_longer(-site_id, names_to = "metric", values_to = "value") %>%
+  ggplot(aes(x = site_id, y = value, color = metric)) +
+  geom_point(size = 3) +
+  facet_wrap(~metric, scales = "free_y") +
+  labs(title = "Alpha diversity metrics by site") +
+  theme_bw()
+
+# Ordination: NMDS on Bray-Curtis distances
+bc_dist <- vegdist(X, method = "bray")
+nmds <- metaMDS(X, distance = "bray", k = 2, trymax = 50)
+
+nmds_df <- as_tibble(nmds$points, rownames = "site_id")
+
+p_nmds <- ggplot(nmds_df, aes(x = MDS1, y = MDS2, label = site_id)) +
+  geom_point(color = "steelblue", size = 3) +
+  ggrepel::geom_text_repel() +
+  labs(title = "NMDS ordination (Bray–Curtis)") +
+  theme_bw()
+
+# Combine plots with patchwork
+p_phylum + p_alpha + p_nmds
+```
+
+```{r}
+# Replace missing class values
+df <- df %>%
+  mutate(class = if_else(is.na(class) | class == "", 
+                         "Unclassified_class", class))
+
+# Summarize counts per site
+class_counts <- df %>%
+  count(site_id, class, name = "count")
+
+# Relative abundance
+class_rel <- class_counts %>%
+  group_by(site_id) %>%
+  mutate(rel_abund = count / sum(count)) %>%
+  ungroup()
+
+# Plot stacked bar chart of top classes
+top_classes <- class_rel %>%
+  group_by(class) %>%
+  summarise(mean_rel = mean(rel_abund), .groups = "drop") %>%
+  arrange(desc(mean_rel)) %>%
+  slice_head(n = 12) %>%
+  pull(class)
+
+ggplot(filter(class_rel, class %in% top_classes),
+       aes(x = site_id, y = rel_abund, fill = class)) +
+  geom_col() +
+  labs(title = "Top 12 classes by site", y = "Relative abundance") +
+  theme_bw()
+```
+
+```{r}
+df <- df %>%
+  mutate(family = if_else(is.na(family) | family == "", 
+                          "Unclassified_family", family))
+
+family_counts <- df %>%
+  count(site_id, family, name = "count")
+
+family_matrix <- family_counts %>%
+  pivot_wider(names_from = family, values_from = count, values_fill = 0)
+
+X <- family_matrix %>% select(-site_id) %>% as.matrix()
+rownames(X) <- family_matrix$site_id
+
+alpha_div <- tibble(
+  site_id = rownames(X),
+  richness = rowSums(X > 0),
+  shannon = diversity(X, index = "shannon"),
+  simpson = diversity(X, index = "simpson")
+)
+
+ggplot(alpha_div, aes(x = richness, y = shannon, label = site_id)) +
+  geom_point(color = "darkred", size = 3) +
+  ggrepel::geom_text_repel() +
+  labs(title = "Family-level richness vs Shannon diversity") +
+  theme_bw()
+```
+
+## Community Composition
+
+**What it is:** Community composition describes *which organisms are present* and their relative frequencies. At broad taxonomic levels (phylum, class), it shows dominant groups across sites.
+
+-   **Phylum-level composition:** Summarizes counts of MAGs assigned to each phylum.
+
+-   **Why it matters:** Identifies dominant microbial groups (e.g., Proteobacteria, Actinobacteria) and highlights ecological differences between sites.
+
+*Example output:* Bar charts of phylum counts globally and relative abundances by site.
+
+## Alpha Diversity
+
+**What it is:** Alpha diversity measures *within-site diversity*. It combines richness (number of taxa) and evenness (distribution of individuals among taxa).
+
+-   **Richness:** Simply the count of distinct taxa (e.g., number of genera detected).
+
+-   **Shannon Diversity (H):**
+
+H=−∑piln⁡(pi)
+
+where pi is the proportion of individuals in taxon i.
+
+-   **Interpretation:** Higher values mean both many taxa and relatively even abundances.
+
+-   **Simpson Diversity (D):** Focuses on dominance. Values closer to 1 mean communities are more even; lower values indicate dominance by a few taxa.
+
+**Why it matters:** Alpha diversity shows how complex and balanced microbial communities are at each site. For example, a site with high richness but low Shannon may have many taxa but dominated by one phylum.
+
+## Beta Diversity
+
+**What it is:** Beta diversity compares *between-site differences*. It asks: how similar or different are communities across sites?
+
+-   **Bray–Curtis dissimilarity:** Measures differences in taxon counts between sites.
+
+-   **Ordination (NMDS, PCoA):** Reduces complex distance matrices into 2D plots, showing clusters of sites.
+
+-   **Environmental fitting:** Overlaying vectors (pH, moisture, temperature) helps interpret which environmental gradients explain community differences.
+
+**Why it matters:** Beta diversity reveals whether sites cluster by environment (e.g., acidic vs neutral soils) and highlights biogeographic patterns.
+
+## Linking Diversity to Environment
+
+**What it is:** Testing correlations between diversity metrics and soil chemistry variables.
+
+-   Example: Linear regression of richness vs pH, or Shannon vs soil moisture.
+
+-   **Why it matters:** Identifies environmental drivers of microbial diversity. For instance, richness may peak at neutral pH, while extreme acidity reduces diversity.
+
+## Limitations
+
+-   **Detection bias:** MAG presence ≠ true abundance. Counts reflect successful genome assembly, not read depth.
+
+-   **Sampling heterogeneity:** Sites differ in sample numbers; diversity comparisons should consider effort.
+
+-   **Taxonomic resolution:** Genus-level summaries may mask ecological differences at finer scales.
